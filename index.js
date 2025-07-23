@@ -135,6 +135,26 @@ async function run() {
       }
     });
 
+
+
+    app.get("/guides/:email" , async(req,res)=>{
+      const {email} = req.params;
+      const query = {
+        email : email
+      }
+      const result = await tourGuidesCollection.findOne(query)
+      res.send(result)
+    })
+
+
+
+    app.post("/apply-guides" , async(req , res)=>{
+      const applyData = req.body;
+      const result = await tourGuidesCollection.insertMany(applyData)
+      res.send(result)
+    })
+
+
     // ----- Booking APIs -----
 
     // POST: Store a new booking
@@ -242,6 +262,20 @@ async function run() {
   const result = await storiesCollection.find().toArray();
   res.send(result);
 });
+// ✅ Get single story by ID
+app.get("/stories/:id", async (req, res) => {
+  try {
+    const id = req.params.id;
+    const story = await storiesCollection.findOne({ _id: new ObjectId(id) });
+    if (!story) {
+      return res.status(404).send({ message: "Story not found" });
+    }
+    res.send(story);
+  } catch (err) {
+    console.error("Error fetching single story:", err);
+    res.status(500).send({ message: "Internal server error" });
+  }
+});
 
 //delete stories
 app.delete("/stories/:id", async (req, res) => {
@@ -267,22 +301,26 @@ app.put("/stories/:id", async (req, res) => {
 
 //push image
 app.patch("/stories/:id/add-image", async (req, res) => {
-  const { newImage } = req.body;
+  const { imageUrl, email } = req.body;
   const result = await storiesCollection.updateOne(
-    { _id: new ObjectId(req.params.id) },
-    { $push: { image: newImage } }
+    { _id: new ObjectId(req.params.id), email },
+    { $push: { imageList: imageUrl } }
   );
   res.send(result);
 });
 //remove image
 app.patch("/stories/:id/remove-image", async (req, res) => {
-  const { removeImage } = req.body;
+  const { imageUrl, email } = req.body;
   const result = await storiesCollection.updateOne(
-    { _id: new ObjectId(req.params.id) },
-    { $pull: { image: removeImage } }
+    { _id: new ObjectId(req.params.id), email },
+    { $pull: { imageList: imageUrl } }
   );
   res.send(result);
 });
+
+
+
+
 
 
 
