@@ -1,20 +1,28 @@
+// Import Dependencies
 const express = require("express");
+const cors = require("cors");
+const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
+const { status } = require("init");
+require("dotenv").config();
 
+// Initialize Express App
 const app = express();
 const port = process.env.PORT || 3000;
 
-const { ObjectId } = require("mongodb"); // ensure this is imported
-const { MongoClient, ServerApiVersion } = require("mongodb");
-const cors = require("cors");
-require("dotenv").config();
-
-app.use(cors());
-
+// Middleware
+app.use(cors({
+  origin: ["http://localhost:5173"], 
+  credentials: true,
+}));
 app.use(express.json());
+const jwt = require("jsonwebtoken");
 
+
+
+// MongoDB URI
 const uri = process.env.DB_MONGO_URI;
 
-// Create a MongoClient with a MongoClientOptions object to set the Stable API version
+// Create MongoClient
 const client = new MongoClient(uri, {
   serverApi: {
     version: ServerApiVersion.v1,
@@ -23,324 +31,484 @@ const client = new MongoClient(uri, {
   },
 });
 
+// JWT Middleware
+function verifyJWT(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader)
+    return res.status(401).send({ message: "Unauthorized: No token" });
+
+  const token = authHeader.split(" ")[1];
+  jwt.verify(token, process.env.JWT_SECRET , (err, decoded) => {
+    if (err) 
+      return res.status(403).send({ message: "Forbidden: Invalid token" });
+    req.decoded = decoded;
+    console.log(req.decoded)
+    next();
+  });
+}
+// Role Verification Middleware
+function verifyRole(role) {
+  return async (req, res, next) => {
+    const email = req.decoded?.email;
+    if (!email) return res.status(401).send({ message: "Email required" });
+
+    const user = await client
+      .db("TourManagement")
+      .collection("users")
+      .findOne({ userEmail: email });
+    if (!user || user.role !== role) {
+      return res.status(403).send({ message: "Forbidden: Not authorized" });
+    }
+    next();
+  };
+}
+
+// Main Function
 async function run() {
   try {
-    const dataBase = client.db("TourManagement");
-    const usersCollection = dataBase.collection("users");
-    const toursCollection = dataBase.collection("tours");
-    const tourGuidesCollection = dataBase.collection("tourGuides");
-    const bookingsCollection = dataBase.collection("bookings");
-    const storiesCollection = dataBase.collection("stories");
+    // Connect to DB and Define Collections
+    const db = client.db("TourManagement");
+    const usersCollection = db.collection("users");
+    const toursCollection = db.collection("tours");
+    const tourGuidesCollection = db.collection("tourGuides");
+    const bookingsCollection = db.collection("bookings");
+    const storiesCollection = db.collection("stories");
 
+      // JWT Token Issue Route
+    app.post("/jwt", (req, res) => {
+      const user = req.body; // expect { userEmail: "...", ... }
+      const token = jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "7d" });
+      res.send({ token });
+    });
 
-    // ----- User signup -----
+    // ----- USER ROUTES -----
+
+    // Create User with default role 'tourist'
     app.post("/users", async (req, res) => {
       const userEmail = req.body.userEmail;
       const existing = await usersCollection.findOne({ userEmail });
-
-      if (existing) {
+      if (existing)
         return res.status(400).send({ message: "email already has an user" });
-      }
 
-      const user = req.body;
+      const user = { ...req.body, role: "tourist" }; // default role
       const result = await usersCollection.insertOne(user);
       res.status(200).send(result);
     });
 
+    // Get all users (admin only)
     app.get("/users", async (req, res) => {
       const result = await usersCollection.find().toArray();
       res.send(result);
     });
 
-    app.get("/users/:email", async (req, res) => {
-      const email = req.params.email;
-      const user = await usersCollection.findOne({ userEmail: email });
-      if (!user) return res.status(404).send({ message: "User not found" });
-      res.send(user);
-    });
 
-    app.put("/users/:id/role", async (req, res) => {
+// Update user role using email
+app.put('/users/role/:email', verifyJWT , verifyRole("admin"),  async (req, res) => {
+  try {
+    const email = req.params.email;
+    const { role } = req.body;
+
+    if (!role || !["admin", "tourist", "guide"].includes(role)) {
+      return res.status(400).json({ message: "Invalid role" });
+    }
+
+    const result = await usersCollection.updateOne(
+      { userEmail: email },
+      { $set: { role } }
+    );
+
+    res.send(result);
+  } catch (err) {
+    console.error("Failed to update user role:", err);
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+    // Get single user by email
+app.get("/users/:email", verifyJWT , verifyRole("admin")  , async (req, res) => {
+  const email = req.params.email;
+  const query = {userEmail : email}
+  const user = await usersCollection.findOne( query);
+
+  if (!user) {
+    return res.status(404).json({ message: "User not found" });
+  }
+
+  res.send(user);
+});
+
+
+
+    // Update user role (admin only or guide approval)
+    app.put("/users/:id/role", verifyJWT , verifyRole("admin"),  async (req, res) => {
       const id = req.params.id;
       const { role } = req.body;
+      if (!ObjectId.isValid(id))
+        return res.status(400).send({ message: "Invalid user ID" });
+
+      const result = await usersCollection.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { role } }
+      );
+      if (result.modifiedCount === 0)
+        return res
+          .status(404)
+          .send({ message: "User not found or role not updated" });
+
+      res.send({ message: "User role updated successfully" });
+    });
+
+    // Make admin by email (optional endpoint)
+    app.patch("/make-admin/:email", verifyJWT , verifyRole("admin"),  async (req, res) => {
+      const email = req.params.email;
+      const result = await usersCollection.updateOne(
+        { userEmail: email },
+        { $set: { role: "admin" } }
+      );
+      res.send({ message: "User promoted to admin", result });
+    });
+
+    // New: Update user profile (except email & role)
+    app.put("/users/:id", verifyJWT ,  async (req, res) => {
+      const id = req.params.id;
+      const updateFields = req.body;
+
+      // Email এবং Role update করা যাবে না
+      delete updateFields.userEmail;
+      delete updateFields.email;
+      delete updateFields.role;
 
       if (!ObjectId.isValid(id)) {
         return res.status(400).send({ message: "Invalid user ID" });
       }
 
-      const query = { _id: new ObjectId(id) };
-      const updateDoc = { $set: { role: role } };
-
       try {
-        const result = await usersCollection.updateOne(query, updateDoc);
+        const result = await usersCollection.updateOne(
+          { _id: new ObjectId(id) },
+          { $set: updateFields }
+        );
+
         if (result.modifiedCount === 0) {
-          return res.status(404).send({ message: "User not found or role not updated" });
+          return res
+            .status(404)
+            .send({ message: "User not found or no changes made" });
         }
-        res.send({ message: "User role updated successfully" });
-      } catch (err) {
-        res.status(500).send({ message: "Internal server error" });
-      }
-    });
 
-    // ----- Tour APIs -----
-    app.get("/tours-package", async (req, res) => {
-      try {
-        const tours = await toursCollection.find().toArray();
-        res.send(tours);
+        res.send({ message: "User profile updated" });
       } catch (error) {
-        console.error("Error fetching tours:", error);
-        res.status(500).send({ message: "Internal server error" });
-      }
-    });
-
-    app.get("/tours-package/:id", async (req, res) => {
-      const { id } = req.params;
-      try {
-        const tour = await toursCollection.findOne({ _id: new ObjectId(id) });
-        if (!tour) return res.status(404).send({ message: "Tour not found" });
-        res.send(tour);
-      } catch (error) {
-        console.error("Error fetching tour by ID:", error);
+        console.error(error);
         res.status(500).send({ message: "Server error" });
       }
     });
 
-    app.get("/random-tours", async (req, res) => {
+    // New: Admin stats route
+    app.get("/admin/stats", verifyJWT , verifyRole("admin"), async (req, res) => {
       try {
-        const result = await toursCollection.aggregate([{ $sample: { size: 3 } }]).toArray();
-        res.send(result);
-      } catch (err) {
-        console.error("Error fetching random tours:", err);
-        res.status(500).send({ message: "Internal server error" });
-      }
-    });
+        // Total Payment (sum all bookings price)
+        const totalPaymentAgg = await bookingsCollection
+          .aggregate([
+            { $group: { _id: null, totalPayment: { $sum: "$price" } } },
+          ])
+          .toArray();
+        const totalPayment = totalPaymentAgg[0]?.totalPayment || 0;
 
-    // ----- Tour guide APIs -----
-    app.get("/tour-guides", async (req, res) => {
-      try {
-        const guides = await tourGuidesCollection.find().toArray();
-        res.send(guides);
-      } catch (error) {
-        console.error("Error fetching guides:", error);
-        res.status(500).send({ message: "Server error" });
-      }
-    });
+        // Total Tour Guides count
+        const totalTourGuides = await tourGuidesCollection.countDocuments();
 
-    app.get("/random-guides", async (req, res) => {
-      try {
-        const result = await tourGuidesCollection.aggregate([{ $sample: { size: 6 } }]).toArray();
-        res.send(result);
-      } catch (err) {
-        console.error("Error fetching random tourGuides:", err);
-        res.status(500).send({ message: "Internal server error" });
-      }
-    });
+        // Total Packages count
+        const totalPackages = await toursCollection.countDocuments();
 
+        // Total Clients (tourists) count
+        const totalClients = await usersCollection.countDocuments({
+          role: "tourist",
+        });
 
+        // Total Stories count
+        const totalStories = await storiesCollection.countDocuments();
 
-    app.get("/guides/:email" , async(req,res)=>{
-      const {email} = req.params;
-      const query = {
-        email : email
-      }
-      const result = await tourGuidesCollection.findOne(query)
-      res.send(result)
-    })
-
-
-
-    app.post("/apply-guides" , async(req , res)=>{
-      const applyData = req.body;
-      const result = await tourGuidesCollection.insertMany(applyData)
-      res.send(result)
-    })
-
-
-    // ----- Booking APIs -----
-
-    // POST: Store a new booking
-    app.post("/bookings", async (req, res) => {
-      try {
-        const booking = req.body;
-        const requiredFields = [
-          "packageName",
-          "touristName",
-          "touristEmail",
-          "price",
-          "tourDate",
-          "guideName",
-          "status",
-        ];
-
-        const missingFields = requiredFields.filter((field) => !booking[field]);
-        if (missingFields.length) {
-          return res.status(400).send({
-            message: `Missing required fields: ${missingFields.join(", ")}`,
-          });
-        }
-
-        const result = await bookingsCollection.insertOne(booking);
-        res.status(201).send({
-          message: "Booking created successfully",
-          bookingId: result.insertedId,
+        res.send({
+          totalPayment,
+          totalTourGuides,
+          totalPackages,
+          totalClients,
+          totalStories,
         });
       } catch (error) {
-        console.error("Error creating booking:", error);
-        res.status(500).send({ message: "Internal server error" });
+        console.error(error);
+        res.status(500).send({ message: "Server error" });
       }
     });
 
-    // GET: Get bookings by email
-    app.get("/bookings", async (req, res) => {
-      const email = req.query.email;
-      if (!email) return res.status(400).send({ message: "Email required" });
-
+    app.get("/admin/assigned-tours", async (req, res) => {
       try {
-        const bookings = await bookingsCollection.find({ touristEmail: email }).toArray();
+        const bookings = await bookingsCollection.find().toArray();
+
         res.send(bookings);
       } catch (error) {
-        console.error("Error fetching bookings:", error);
-        res.status(500).send({ message: "Internal server error" });
+        res.status(500).send({ message: "Failed to fetch assigned tours" });
       }
     });
 
-    // DELETE: Cancel booking
-    app.delete("/cancel-booking/:id", async (req, res) => {
+    // ----- TOURS ROUTES -----
+
+    app.get("/tours-package", async (req, res) => {
+      const tours = await toursCollection.find().toArray();
+      res.send(tours);
+    });
+
+    app.get("/tours-package/:id", verifyJWT , async (req, res) => {
       const { id } = req.params;
+      const tour = await toursCollection.findOne({ _id: new ObjectId(id) });
+      if (!tour) return res.status(404).send({ message: "Tour not found" });
+      res.send(tour);
+    });
 
-      try {
-        const result = await bookingsCollection.deleteOne({ _id: new ObjectId(id) });
-
-        if (result.deletedCount === 0) {
-          return res.status(404).send({ success: false, message: "Booking not found" });
-        }
-
-        res.send({ success: true, message: "Booking cancelled successfully" });
-      } catch (error) {
-        console.error("Error cancelling booking:", error);
-        res.status(500).send({ message: "Internal server error" });
-      }
+    app.get("/random-tours",  async (req, res) => {
+      const result = await toursCollection
+        .aggregate([{ $sample: { size: 3 } }])
+        .toArray();
+      res.send(result);
     });
 
 
 
-    //add stories
-    app.post("/stories", async (req, res) => {
-  try {
-    const { title, story, imageList , email} = req.body;
 
-    // Basic validation
-    if (!title || !story || !imageList) {
-      return res.status(400).send({ message: "All fields are required" });
-    }
 
-    const newStory = {
-      title,
-      story,
-      imageList,
-      createdAt: new Date(),
-      email
-    };
+// Add New Tour Package (Admin Only)
+// app.post("/packages", verifyRole("admin"), async (req, res) => {
+//   try {
+//     const newPackage = req.body;
 
-    const result = await storiesCollection.insertOne(newStory);
+//     // Validate required fields
+//     const requiredFields = [
+//       "id",
+//       "photo",
+//       "type",
+//       "title",
+//       "price",
+//       "location",
+//       "duration",
+//       "rating",
+//       "available",
+//       "description"
+//     ];
+//     const missing = requiredFields.filter((field) => !newPackage[field]);
 
-    res.status(201).send({
-      message: "Story submitted successfully",
-      storyId: result.insertedId,
+//     if (missing.length) {
+//       return res
+//         .status(400)
+//         .send({ message: `Missing fields: ${missing.join(", ")}` });
+//     }
+
+//     const result = await toursCollection.insertOne(newPackage);
+//     res.status(201).send({
+//       message: "Tour package added successfully",
+//       insertedId: result.insertedId,
+//     });
+//   } catch (error) {
+//     console.error("Error adding package:", error);
+//     res.status(500).send({ message: "Internal Server Error" });
+//   }
+// });
+
+
+app.post("/packages" , verifyJWT , verifyRole("admin"),   async(req ,  res)=>{
+  const newPackage = req.body ;
+  const result = await toursCollection.insertOne(newPackage)
+  res.send(result)
+})
+
+    // ----- TOUR GUIDES ROUTES -----
+
+    app.get("/tour-guides", verifyJWT , verifyRole("admin"),  async (req, res) => {
+      const guides = await  tourGuidesCollection.find().toArray();
+      res.send(guides);
     });
-  } catch (error) {
-    console.error("Error saving story:", error);
-    res.status(500).send({ message: "Internal server error" });
-  }
-});
- 
 
+    app.get("/random-guides",verifyJWT , async (req, res) => {
+      const result = await tourGuidesCollection
+        .aggregate([{ $sample: { size: 6 } }])
+        .toArray();
+      res.send(result);
+    });
 
+    app.get("/guides/:email", async (req, res) => {
+      const { email } = req.params;
+      const result = await tourGuidesCollection.findOne({ email });
+      res.send(result);
+    });
 
-//239-284 manage stories
-  //get stories
-  app.get("/stories", async (req, res) => {
-  const result = await storiesCollection.find().toArray();
-  res.send(result);
-});
-// ✅ Get single story by ID
-app.get("/stories/:id", async (req, res) => {
+    app.post("/apply-guide", verifyJWT ,  async (req, res) => {
+      const applyData = req.body;
+      const guideResult = await tourGuidesCollection.insertOne(applyData);
+
+      // Role Update: tourist -> guide
+      await usersCollection.updateOne(
+        { userEmail: applyData.email },
+        { $set: { role: "guide" } }
+      );
+
+      res.send(guideResult);
+    });
+    // Get all pending tour guide applications
+app.get('/pending-guides', verifyJWT , verifyRole("admin"),  async (req, res) => {
   try {
-    const id = req.params.id;
-    const story = await storiesCollection.findOne({ _id: new ObjectId(id) });
-    if (!story) {
-      return res.status(404).send({ message: "Story not found" });
-    }
-    res.send(story);
+    const query = {status : "pending"}
+    const guides = await tourGuidesCollection.find(query).toArray();
+    res.send(guides);
   } catch (err) {
-    console.error("Error fetching single story:", err);
-    res.status(500).send({ message: "Internal server error" });
+    res.status(500).send({ message: "Error fetching pending guides" });
   }
 });
 
-//delete stories
-app.delete("/stories/:id", async (req, res) => {
-  const id = req.params.id;
+// Approve a guide: update user role
+app.put('/users/role/:email', verifyJWT , verifyRole("admin"),  async (req, res) => {
+  const email = req.params.email;
+  const { role } = req.body;
+  const status = await tourGuidesCollection.updateOne({  email: email } , {$set : {
+    status : "accepted"
+  }})
+  const result = await usersCollection.updateOne(
+    { email: email },
+    { $set: { role } }
+  );
+  res.send(result);
+});
+
+// Reject (delete) the application
+app.delete('/pending-guides/:email', verifyJWT , verifyRole("admin"),  async (req, res) => {
+  const email = req.params.email;
+  const result = await tourGuidesCollection.deleteOne({ userEmail: email });
+  res.send(result);
+});
+
+
+    // ----- BOOKINGS ROUTES -----
+
+  app.get("/bookings", verifyJWT, async (req, res) => {
   const email = req.query.email;
-  const story = await storiesCollection.findOne({ _id: new ObjectId(id) });
-  if (!story || story.email !== email) {
-    return res.status(403).send({ message: "Unauthorized or story not found" });
+
+  if (!email) return res.status(400).send({ message: "Email required" });
+
+  // ✅ Email Match Check
+  if (req.decoded.userEmail?.toLowerCase() !== email?.toLowerCase()) {
+    return res.status(403).send({ message: "Forbidden access" });
   }
-  const result = await storiesCollection.deleteOne({ _id: new ObjectId(id) });
-  res.send(result);
-});
-// update stories
-app.put("/stories/:id", async (req, res) => {
-  const { title, story } = req.body;
-  const result = await storiesCollection.updateOne(
-    { _id: new ObjectId(req.params.id) },
-    { $set: { title, story } }
-  );
-  res.send(result);
+
+  const bookings = await bookingsCollection
+    .find({ touristEmail: email })
+    .toArray();
+  res.send(bookings);
 });
 
+    app.get("/bookings", verifyJWT ,  async (req, res) => {
+      const email = req.query.email;
+      if (!email) return res.status(400).send({ message: "Email required" });
+      const bookings = await bookingsCollection
+        .find({ touristEmail: email })
+        .toArray();
+      res.send(bookings);
+    });
 
-//push image
-app.patch("/stories/:id/add-image", async (req, res) => {
-  const { imageUrl, email } = req.body;
-  const result = await storiesCollection.updateOne(
-    { _id: new ObjectId(req.params.id), email },
-    { $push: { imageList: imageUrl } }
-  );
-  res.send(result);
-});
-//remove image
-app.patch("/stories/:id/remove-image", async (req, res) => {
-  const { imageUrl, email } = req.body;
-  const result = await storiesCollection.updateOne(
-    { _id: new ObjectId(req.params.id), email },
-    { $pull: { imageList: imageUrl } }
-  );
-  res.send(result);
-});
+    app.delete("/cancel-booking/:id", verifyJWT ,  async (req, res) => {
+      const { id } = req.params;
+      const result = await bookingsCollection.deleteOne({
+        _id: new ObjectId(id),
+      });
+      if (result.deletedCount === 0)
+        return res.status(404).send({ message: "Booking not found" });
+      res.send({ message: "Booking cancelled" });
+    });
 
+    // ----- STORIES ROUTES -----
 
+    app.post("/stories", verifyJWT , async (req, res) => {
+      const { title, story, imageList, email } = req.body;
+      if (!title || !story || !imageList)
+        return res.status(400).send({ message: "All fields required" });
 
+      const newStory = {
+        title,
+        story,
+        imageList,
+        createdAt: new Date(),
+        email,
+      };
+      const result = await storiesCollection.insertOne(newStory);
+      res
+        .status(201)
+        .send({ message: "Story submitted", storyId: result.insertedId });
+    });
 
+    app.get("/stories",  async (req, res) => {
+      const result = await storiesCollection.find().toArray();
+      res.send(result);
+    });
 
+    app.get("/stories/:id", verifyJWT ,   async (req, res) => {
+      const id = req.params.id;
+      const story = await storiesCollection.findOne({ _id: new ObjectId(id) });
+      if (!story) return res.status(404).send({ message: "Story not found" });
+      res.send(story);
+    });
 
+    app.delete("/stories/:id", verifyJWT ,   async (req, res) => {
+      const id = req.params.id ;
+      const email = req.query.email;
+      const story = await storiesCollection.findOne({ _id: new ObjectId(id) });
+      if (!story || story.email !== email)
+        return res.status(403).send({ message: "Unauthorized or not found" });
 
+      const result = await storiesCollection.deleteOne({
+        _id: new ObjectId(id),
+      });
+      res.send(result);
+    });
 
-    // ✅ MongoDB Ping Test
+    app.put("/stories/:id", verifyJWT ,   async (req, res) => {
+      const { title, story } = req.body;
+      const result = await storiesCollection.updateOne(
+        { _id: new ObjectId(req.params.id) },
+        { $set: { title, story } }
+      );
+      res.send(result);
+    });
+
+    app.patch("/stories/:id/add-image", verifyJWT ,  async (req, res) => {
+      const { imageUrl, email } = req.body;
+      const result = await storiesCollection.updateOne(
+        { _id: new ObjectId(req.params.id), email },
+        { $push: { imageList: imageUrl } }
+      );
+      res.send(result);
+    });
+
+    app.patch("/stories/:id/remove-image",verifyJWT ,  async (req, res) => {
+      const { imageUrl, email } = req.body;
+      const result = await storiesCollection.updateOne(
+        { _id: new ObjectId(req.params.id), email },
+        { $pull: { imageList: imageUrl } }
+      );
+      res.send(result);
+    });
+
+    // Ping MongoDB to confirm connection
     await client.connect();
     await client.db("admin").command({ ping: 1 });
-    console.log("✅ Connected to MongoDB!");
+    console.log("\u2705 Connected to MongoDB!");
   } finally {
-    // Optionally close in production (but leave open in dev for hot reload)
+    // Do not close for dev environment
   }
 }
 
 run().catch(console.dir);
 
+// Default route
 app.get("/", (req, res) => {
-  console.log("server running");
-  res.send("server is cooking for roavia");
+  res.send("Server is running for Roavia");
 });
 
+// Start server
 app.listen(port, () => {
-  console.log("server running on ", port);
+  console.log("Server running on", port);
 });
