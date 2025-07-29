@@ -11,7 +11,7 @@ const port = process.env.PORT || 3000;
 
 // Middleware
 app.use(cors({
-  origin: ["http://localhost:5173"], 
+  origin:  ["https://deluxe-genie-13a4c3.netlify.app"   , "http://localhost:5173"], 
   credentials: true,
 }));
 app.use(express.json());
@@ -96,7 +96,7 @@ async function run() {
     });
 
     // Get all users (admin only)
-    app.get("/users", async (req, res) => {
+    app.get("/users", verifyJWT , verifyRole("admin"), async (req, res) => {
       const result = await usersCollection.find().toArray();
       res.send(result);
     });
@@ -492,10 +492,94 @@ app.delete('/pending-guides/:email', verifyJWT , verifyRole("admin"),  async (re
       res.send(result);
     });
 
-    // Ping MongoDB to confirm connection
-    await client.connect();
-    await client.db("admin").command({ ping: 1 });
-    console.log("\u2705 Connected to MongoDB!");
+
+
+
+
+
+
+
+
+
+
+
+
+     // Stripe Payment Intent
+    app.post("/create-payment-intent", verifyJWT, async (req, res) => {
+      const amountInCents = req.body.amountInCents;
+      const paymentIntent = await stripe.paymentIntents.create({
+        amount: amountInCents,
+        currency: "usd",
+        payment_method_types: ["card"],
+      });
+      res.send({ clientSecret: paymentIntent.client_secret });
+    });
+
+    app.put("/updatePayment/:id", verifyJWT, async (req, res) => {
+      const { transactionId, paymentStatus } = req.body;
+      const id = req.params.id;
+
+      if (!transactionId || !paymentStatus || !id) {
+        return res.status(400).send({ message: "Missing required fields" });
+      }
+
+      try {
+        const query = { _id: new ObjectId(id) };
+
+        const paidAt = new Date();
+        const paidDate = paidAt.toLocaleDateString("en-GB");
+        const paidTime = paidAt.toLocaleTimeString("en-US");
+
+        const updateDoc = {
+          $set: {
+            transactionId,
+            paymentStatus,
+            paidAt,
+            paidDate,
+            paidTime,
+          },
+        };
+
+        const result = await parcelCollection.updateOne(query, updateDoc);
+
+        if (result.modifiedCount === 0) {
+          return res
+            .status(404)
+            .send({ message: "Parcel not found or not updated" });
+        }
+
+        res.send({
+          message: "Payment info updated successfully",
+          updatedId: id,
+          paidDate,
+          paidTime,
+        });
+      } catch (err) {
+        console.error("Update payment error:", err);
+        res.status(500).send({ message: "Internal server error" });
+      }
+    });
+
+      app.post("/savePayments", verifyJWT, async (req, res) => {
+      try {
+        const newPayment = req.body;
+        const result = await paymentCollection.insertOne(newPayment);
+        res.status(201).send(result);
+      } catch (err) {
+        console.log("err in payment save", err);
+        res.status(500).send({ message: " failed to save payments" });
+      }
+    });
+
+    app.get("/savedPayments", verifyJWT, async (req, res) => {
+      const email = req.query.email;
+      const query = email ? { email: email } : {};
+      const option = { sort: { paidAt: -1 } };
+      const result = await paymentCollection.find(query, option).toArray();
+      res.send(result);
+    });
+
+
   } finally {
     // Do not close for dev environment
   }
