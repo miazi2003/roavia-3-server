@@ -386,13 +386,14 @@ app.delete('/pending-guides/:email', verifyJWT , verifyRole("admin"),  async (re
 
     // ----- BOOKINGS ROUTES -----
 
-  app.get("/bookings", verifyJWT, async (req, res) => {
-  const email = req.query.email;
+  app.get("/bookings/:id", verifyJWT, async (req, res) => {
+const id = req.params.id
+console.log(id)
+const query = { _id : new ObjectId(id) }
 
-  if (!email) return res.status(400).send({ message: "Email required" });
 
   const bookings = await bookingsCollection
-    .find({ touristEmail: email })
+    .find(query)
     .toArray();
   res.send(bookings);
 });
@@ -552,7 +553,7 @@ app.post("/bookings" , verifyJWT ,  async(req,res)=>{
           },
         };
 
-        const result = await parcelCollection.updateOne(query, updateDoc);
+        const result = await bookingsCollection.updateOne(query, updateDoc);
 
         if (result.modifiedCount === 0) {
           return res
