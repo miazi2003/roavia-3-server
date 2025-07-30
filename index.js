@@ -87,6 +87,7 @@ async function run() {
     app.post("/users", async (req, res) => {
       const userEmail = req.body.userEmail;
       const existing = await usersCollection.findOne({ userEmail });
+      console.log(userEmail)
       if (existing)
         return res.status(400).send({ message: "email already has an user" });
 
@@ -125,10 +126,10 @@ app.put('/users/role/:email', verifyJWT , verifyRole("admin"),  async (req, res)
 });
 
     // Get single user by email
-app.get("/users/:email", verifyJWT , verifyRole("admin")  , async (req, res) => {
+app.get("/users/:email", verifyJWT , async (req, res) => {
   const email = req.params.email;
   const query = {userEmail : email}
-  const user = await usersCollection.findOne( query);
+  const user = await usersCollection.findOne(query);
 
   if (!user) {
     return res.status(404).json({ message: "User not found" });
@@ -320,7 +321,7 @@ app.post("/packages" , verifyJWT , verifyRole("admin"),   async(req ,  res)=>{
 
     // ----- TOUR GUIDES ROUTES -----
 
-    app.get("/tour-guides", verifyJWT , verifyRole("admin"),  async (req, res) => {
+    app.get("/tour-guides", verifyJWT ,   async (req, res) => {
       const guides = await  tourGuidesCollection.find().toArray();
       res.send(guides);
     });
@@ -390,25 +391,12 @@ app.delete('/pending-guides/:email', verifyJWT , verifyRole("admin"),  async (re
 
   if (!email) return res.status(400).send({ message: "Email required" });
 
-  // ✅ Email Match Check
-  if (req.decoded.userEmail?.toLowerCase() !== email?.toLowerCase()) {
-    return res.status(403).send({ message: "Forbidden access" });
-  }
-
   const bookings = await bookingsCollection
     .find({ touristEmail: email })
     .toArray();
   res.send(bookings);
 });
 
-    app.get("/bookings", verifyJWT ,  async (req, res) => {
-      const email = req.query.email;
-      if (!email) return res.status(400).send({ message: "Email required" });
-      const bookings = await bookingsCollection
-        .find({ touristEmail: email })
-        .toArray();
-      res.send(bookings);
-    });
 
     app.delete("/cancel-booking/:id", verifyJWT ,  async (req, res) => {
       const { id } = req.params;
@@ -419,6 +407,17 @@ app.delete('/pending-guides/:email', verifyJWT , verifyRole("admin"),  async (re
         return res.status(404).send({ message: "Booking not found" });
       res.send({ message: "Booking cancelled" });
     });
+
+
+
+app.post("/bookings" , verifyJWT ,  async(req,res)=>{
+  const newBookings = req.body
+  console.log(newBookings)
+  const tourId = newBookings.tourId
+  console.log(tourId)
+  const result = await bookingsCollection.insertOne(newBookings)
+  res.send(result)
+})
 
     // ----- STORIES ROUTES -----
 
@@ -504,16 +503,29 @@ app.delete('/pending-guides/:email', verifyJWT , verifyRole("admin"),  async (re
 
 
 
+
+
+
      // Stripe Payment Intent
     app.post("/create-payment-intent", verifyJWT, async (req, res) => {
-      const amountInCents = req.body.amountInCents;
+     try{
+       const amountInCents = req.body.amountInCents;
       const paymentIntent = await stripe.paymentIntents.create({
         amount: amountInCents,
         currency: "usd",
         payment_method_types: ["card"],
       });
       res.send({ clientSecret: paymentIntent.client_secret });
+     }
+     catch(error){
+      console.log(error.message)
+     }
     });
+
+
+
+
+
 
     app.put("/updatePayment/:id", verifyJWT, async (req, res) => {
       const { transactionId, paymentStatus } = req.body;
