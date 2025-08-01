@@ -76,7 +76,7 @@ async function run() {
 
       // JWT Token Issue Route
     app.post("/jwt", (req, res) => {
-      const user = req.body; // expect { userEmail: "...", ... }
+      const user = req.body;
       const token = jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "7d" });
       res.send({ token });
     });
@@ -257,6 +257,8 @@ app.get("/users/:email", verifyJWT , async (req, res) => {
       res.send(tours);
     });
 
+
+
     app.get("/tours-package/:id", verifyJWT , async (req, res) => {
       const { id } = req.params;
       const tour = await toursCollection.findOne({ _id: new ObjectId(id) });
@@ -325,6 +327,12 @@ app.post("/packages" , verifyJWT , verifyRole("admin"),   async(req ,  res)=>{
       const guides = await  tourGuidesCollection.find().toArray();
       res.send(guides);
     });
+    app.get("/guides/:email", async (req, res) => {
+  const email = req.params.email;
+  const guide = await guidesCollection.findOne({ email });
+  if (!guide) return res.status(404).send({ message: "Guide not found" });
+  res.send(guide);
+});
 
     app.get("/random-guides",verifyJWT , async (req, res) => {
       const result = await tourGuidesCollection
@@ -366,12 +374,12 @@ app.get('/pending-guides', verifyJWT , verifyRole("admin"),  async (req, res) =>
 app.put('/users/role/:email', verifyJWT , verifyRole("admin"),  async (req, res) => {
   const email = req.params.email;
   const { role } = req.body;
-  const status = await tourGuidesCollection.updateOne({  email: email } , {$set : {
+  const status = await tourGuidesCollection.updateOne({  email: email } , { $set : {
     status : "accepted"
   }})
   const result = await usersCollection.updateOne(
     { email: email },
-    { $set: { role } }
+    { $set: { role }  }
   );
   res.send(result);
 });
@@ -419,6 +427,16 @@ app.post("/bookings" , verifyJWT ,  async(req,res)=>{
   const result = await bookingsCollection.insertOne(newBookings)
   res.send(result)
 })
+
+app.get("/bookings", verifyJWT, async (req, res) => {
+  const email = req.query.email;
+
+  if (!email) return res.status(400).send({ message: "Email required" });
+
+  const bookings = await bookingsCollection.find({ touristEmail: email }).toArray();
+
+  res.send(bookings);
+});
 
     // ----- STORIES ROUTES -----
 
