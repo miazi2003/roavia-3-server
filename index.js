@@ -11,7 +11,7 @@ const port = process.env.PORT || 3000;
 
 // Middleware
 app.use(cors({
-  origin:  ["https://roavia.netlify.app/"   , "http://localhost:5173"], 
+  origin:  ["https://roavia.netlify.app"   , "http://localhost:5173"], 
   credentials: true,
 }));
 app.use(express.json());
