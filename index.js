@@ -5,7 +5,7 @@ const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const { status } = require("init");
 require("dotenv").config();
 
-// Initialize Express App
+
 const app = express();
 const port = process.env.PORT || 3000;
 
@@ -16,6 +16,7 @@ app.use(cors({
 }));
 app.use(express.json());
 const jwt = require("jsonwebtoken");
+
 
 
 
